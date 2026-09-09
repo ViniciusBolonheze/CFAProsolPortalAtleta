@@ -196,6 +196,20 @@ async function entrarPortalAtleta(){
   mostrarFicha(row);
 }
 function card(label,key,avals,unit='',menor=false,row=null,extraClass=''){const ult=avals[avals.length-1]||{};const classe=row?classeDesempenho(row,ult,key):'';return `<div class="res-card ${extraClass} ${classe}"><span>${label}</span><strong>${escapeHTML(ult[key]||'-')}${ult[key]?unit:''}</strong>${delta(avals,key,menor,unit)}</div>`}
+function portalAnoNascimento(){
+  const row=atletaLogado&&atletaLogado.row;
+  const n=parseInt(String(anoAtleta(row)||'').replace(/\D/g,''),10);
+  return n||0;
+}
+function portalHorarioNovo(){
+  const y=portalAnoNascimento();
+  return y>=2014 && y<=2019;
+}
+function portalTextoHorario(){
+  if(atletaLogado&&atletaLogado.coordenacao) return 'Coordenação: PSR e PSE liberados';
+  if(portalHorarioNovo()) return 'PSR - 06:00 as 16:30  PSE: 16:30 as 23:00';
+  return 'PSR - 06:00 as 15:00  PSE: 16:00 as 23:00';
+}
 function portalDentroHorario(tipo){
   if(atletaLogado&&atletaLogado.coordenacao)return true;
   const agora=new Date();
@@ -203,8 +217,9 @@ function portalDentroHorario(tipo){
   const hora=agora.getHours()+agora.getMinutes()/60;
   const diaUtil=dia>=1&&dia<=5;
   if(!diaUtil)return false;
-  if(tipo==='psr')return hora>=6&&hora<15;
-  if(tipo==='pse')return hora>=16&&hora<23;
+  const novo=portalHorarioNovo();
+  if(tipo==='psr') return novo ? (hora>=6 && hora<16.5) : (hora>=6 && hora<15);
+  if(tipo==='pse') return novo ? (hora>=16.5 && hora<23) : (hora>=16 && hora<23);
   return false;
 }
 function respostaQuestionarioPreenchidaPortal(tipo,resposta){
@@ -242,9 +257,7 @@ async function atualizarBotoesQuestionariosPortal(){
   panel.style.display=(podePSR||podePSE)?'flex':'none';
   if(info){
     info.style.display='inline-flex';
-    info.textContent=atletaLogado.coordenacao
-      ? 'Coordenação: PSR e PSE liberados'
-      : 'PSR - 06:00 as 15:00  PSE: 16:00 as 23:00';
+    info.textContent=portalTextoHorario();
   }
   let respostaHoje=null;
   try{respostaHoje=await buscarRespostaDiariaPortal(dataHojePortalISO());}catch(e){console.warn('Não foi possível verificar PSR/PSE enviados:',e);}
@@ -824,7 +837,7 @@ function psrValorSelecionado(nome){
 }
 async function abrirModalPSR(){
   if(!garantirAtletaLogado())return;
-  if(!portalDentroHorario('psr')){alert('O PSR pode ser preenchido de segunda a sexta, das 06:00 às 15:00.');return;}
+  if(!portalDentroHorario('psr')){alert(portalHorarioNovo()?'O PSR pode ser preenchido de segunda a sexta, das 06:00 às 16:30.':'O PSR pode ser preenchido de segunda a sexta, das 06:00 às 15:00.');return;}
   const existente=await buscarRespostaDiariaPortal();
   const psr=(existente&&existente.psr)||{};
   const modal=criarModalPortalDiario();
@@ -859,7 +872,7 @@ async function salvarPSRPortal(){
 }
 async function abrirModalPSE(){
   if(!garantirAtletaLogado())return;
-  if(!portalDentroHorario('pse')){alert('O PSE pode ser preenchido de segunda a sexta, das 16:00 às 23:00.');return;}
+  if(!portalDentroHorario('pse')){alert(portalHorarioNovo()?'O PSE pode ser preenchido de segunda a sexta, das 16:30 às 23:00.':'O PSE pode ser preenchido de segunda a sexta, das 16:00 às 23:00.');return;}
   const existente=await buscarRespostaDiariaPortal();
   const pse=(existente&&existente.pse)||{};
   const modal=criarModalPortalDiario();
