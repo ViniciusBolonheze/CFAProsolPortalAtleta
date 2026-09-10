@@ -210,8 +210,56 @@ function portalTextoHorario(){
   if(portalHorarioNovo()) return 'PSR - 06:00 as 16:30  PSE: 16:30 as 23:00';
   return 'PSR - 06:00 as 15:00  PSE: 16:00 as 23:00';
 }
+
+let portalTreinoCache={iso:'',ok:true,loaded:false};
+function portalHojeISO(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
+function portalCatsDoAno(ano){
+ const a=String(ano||'');
+ if(['2015','2016','2017','2018'].includes(a)) return ['sub11'];
+ if(a==='2014') return ['sub12'];
+ if(a==='2013') return ['sub13'];
+ if(['2009','2010','2011','2012'].includes(a)) return ['sub16'];
+ return [];
+}
+function portalPadraoTreino(cat,d){
+ const dia=d.getDay();
+ if(dia===0||dia===6) return false;
+ if(cat==='sub11') return dia===1||dia===3||dia===5;
+ return true;
+}
+async function portalCarregarTreinoHoje(){
+ if(atletaLogado&&atletaLogado.coordenacao){ portalTreinoCache={iso:'',ok:true,loaded:true}; return; }
+ const iso=portalHojeISO();
+ const agora=new Date();
+ if(portalTreinoCache.loaded && portalTreinoCache.iso===iso) return;
+ let cats=portalCatsDoAno(portalAnoNascimento());
+ try{
+  const nome=atletaLogado&&atletaLogado.nomeCompleto;
+  const nasc=atletaLogado&&atletaLogado.nascimento;
+  if(nome){
+   const {data:ex}=await sb.from('avaliacao_diaria_extras').select('categoria').eq('nome_completo',nome).eq('nascimento',nasc||'');
+   const extra=[...new Set((ex||[]).map(r=>r.categoria).filter(Boolean))];
+   if(extra.length) cats=extra;
+  }
+ }catch(e){}
+ let excecoes=[];
+ try{
+  const {data}=await sb.from('dias_treino_excecao').select('categoria,tem_treino').eq('data',iso);
+  excecoes=data||[];
+ }catch(e){}
+ const ok=cats.length
+  ? cats.some(cat=>{
+     const e=excecoes.find(x=>x.categoria===cat);
+     if(e) return !!e.tem_treino;
+     return portalPadraoTreino(cat,agora);
+    })
+  : (agora.getDay()>=1&&agora.getDay()<=5);
+ portalTreinoCache={iso,ok,loaded:true};
+}
+
 function portalDentroHorario(tipo){
   if(atletaLogado&&atletaLogado.coordenacao)return true;
+  if(portalTreinoCache.loaded && !portalTreinoCache.ok) return false;
   const agora=new Date();
   const dia=agora.getDay(); // 0 domingo, 6 sábado
   const hora=agora.getHours()+agora.getMinutes()/60;
@@ -250,6 +298,7 @@ async function atualizarBotoesQuestionariosPortal(){
     aplicarEstadoQuestionarioPortal(pseBtn,false,'Percepção Subjetiva de Esforço','PSE já enviado hoje');
     return;
   }
+  await portalCarregarTreinoHoje();
   const podePSR=portalDentroHorario('psr');
   const podePSE=portalDentroHorario('pse');
   if(psrBtn)psrBtn.style.display=podePSR?'inline-flex':'none';
