@@ -208,7 +208,7 @@ function portalHorarioNovo(){
 function portalTextoHorario(){
   if(atletaLogado&&atletaLogado.coordenacao) return 'Coordenação: PSR e PSE liberados';
   if(portalHorarioNovo()) return 'PSR - 06:00 as 16:30  PSE: 16:30 as 23:00';
-  return 'PSR - 06:00 as 15:00  PSE: 16:00 as 23:00';
+  return 'PSR - 06:00 as 15:00  PSE: 15:01 as 23:00';
 }
 
 let portalTreinoCache={iso:'',ok:true,loaded:false};
@@ -267,7 +267,7 @@ function portalDentroHorario(tipo){
   if(!diaUtil)return false;
   const novo=portalHorarioNovo();
   if(tipo==='psr') return novo ? (hora>=6 && hora<16.5) : (hora>=6 && hora<15);
-  if(tipo==='pse') return novo ? (hora>=16.5 && hora<23) : (hora>=16 && hora<23);
+  if(tipo==='pse') return novo ? (hora>=16.5 && hora<23) : (hora>=(15+1/60) && hora<23);
   return false;
 }
 function respostaQuestionarioPreenchidaPortal(tipo,resposta){
