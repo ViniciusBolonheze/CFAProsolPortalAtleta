@@ -5,6 +5,7 @@ const SENHAS_COORDENACAO_PADRAO = ['cfaprosol2023','blucxj123'];
 const PORTAL_LOGIN_PERSIST_KEY = 'portal_atleta_login_salvo_v1';
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const AE = criarRegistroAtletasExtras(sb);
 let atletasBanco = [];
 let atletaLogado = null;
 let documentosPortalAtleta = { trabalho: null, planejamento: null };
@@ -35,14 +36,7 @@ function linhaAvaliacao(row,n){return {eval:n,data:convertExcelDate(valorAvaliac
 function avaliacoesAtleta(row){const out=[];for(let i=1;i<=20;i++){const l=linhaAvaliacao(row,i);const tem=['peso','altura','predita','gordura','distancia','salto','aceleracao','velocidade','agilidade'].some(k=>norm(l[k]));if(tem)out.push(l)}return out;}
 function delta(avals,key,menorMelhor=false,unit=''){if(avals.length<2)return'';const a=num(avals[avals.length-1][key]),b=num(avals[avals.length-2][key]);if(isNaN(a)||isNaN(b))return'';const d=a-b;if(Math.abs(d)<.001)return'<em class="delta neutro">0</em>';const bom=menorMelhor?d<0:d>0;return `<em class="delta ${bom?'bom':'ruim'}">${d>0?'+':''}${d.toFixed(2).replace('.',',')}${unit}</em>`}
 
-function mediaCategoria(ano, evalNum, key){
-  const vals = atletasBanco
-    .filter(r => anoAtleta(r) === ano)
-    .map(r => num(linhaAvaliacao(r, evalNum)[key]))
-    .filter(v => !isNaN(v));
-  if(!vals.length) return NaN;
-  return vals.reduce((a,b)=>a+b,0)/vals.length;
-}
+function mediaCategoria(ano,evalNum,key,row){const effective=row?AE.ano(aePortalRow(row),'fisico'):String(ano);const vals=atletasBanco.filter(r=>AE.estado.ready&&AE.ano(aePortalRow(r),'fisico')===effective).map(r=>num(linhaAvaliacao(r,evalNum)[key])).filter(v=>!isNaN(v));return vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:NaN;}
 function classePorMedia(valor, media, tolerancia, menorMelhor=false){
   const v = num(valor);
   if(isNaN(v) || isNaN(media)) return '';
@@ -64,7 +58,7 @@ function classeDesempenho(row, aval, key){
   if(!aval || !key) return '';
   if(key==='gordura') return classeGordura(aval[key]);
   const ano=anoAtleta(row);
-  const media=mediaCategoria(ano, aval.eval, key);
+  const media=mediaCategoria(ano, aval.eval, key,row);
   if(key==='distancia') return classePorMedia(aval[key], media, 100, false);
   if(key==='salto') return classePorMedia(aval[key], media, .10, false);
   if(['aceleracao','velocidade','agilidade'].includes(key)) return classePorMedia(aval[key], media, .10, true);
@@ -150,7 +144,7 @@ async function tentarLoginLocalSalvo(){
     return true;
   }catch(e){console.warn('Erro ao restaurar login salvo:',e);msgLogin('');return false;}
 }
-async function carregarAtletas(){msgLogin('Carregando atletas...');const {data,error}=await sb.from('sistema_config').select('dados').eq('chave','principal').single();if(error||!data){msgLogin('Erro ao carregar banco de atletas.');return}atletasBanco=(data.dados||[]).filter(r=>nomeCompleto(r)&&nascimento(r)).sort((a,b)=>anoAtleta(a).localeCompare(anoAtleta(b))||apelido(a).localeCompare(apelido(b),'pt-BR'));preencherAnos();preencherAtletas();msgLogin('');}
+async function carregarAtletas(){try{await AE.load();}catch(e){aePortalStatus(AE.estado.error);} msgLogin('Carregando atletas...');const {data,error}=await sb.from('sistema_config').select('dados').eq('chave','principal').single();if(error||!data){msgLogin('Erro ao carregar banco de atletas.');return}atletasBanco=(data.dados||[]).filter(r=>nomeCompleto(r)&&nascimento(r)).sort((a,b)=>anoAtleta(a).localeCompare(anoAtleta(b))||apelido(a).localeCompare(apelido(b),'pt-BR'));preencherAnos();preencherAtletas();msgLogin('');}
 function preencherAnos(){const anos=[...new Set(atletasBanco.map(anoAtleta).filter(Boolean))].sort();document.getElementById('login-ano').innerHTML='<option value="">Todos os anos</option>'+anos.map(a=>`<option>${a}</option>`).join('');document.getElementById('login-ano').onchange=preencherAtletas;}
 function preencherAtletas(){const ano=document.getElementById('login-ano').value;const lista=atletasBanco.filter(r=>!ano||anoAtleta(r)===ano);document.getElementById('login-atleta').innerHTML=lista.map(r=>`<option value="${escapeHTML(chaveAtleta(r))}">${escapeHTML(apelido(r))} - ${escapeHTML(anoAtleta(r))}</option>`).join('');}
 async function entrarPortalAtleta(){
@@ -201,15 +195,8 @@ function portalAnoNascimento(){
   const n=parseInt(String(anoAtleta(row)||'').replace(/\D/g,''),10);
   return n||0;
 }
-function portalHorarioNovo(){
-  const y=portalAnoNascimento();
-  return y>=2014 && y<=2019;
-}
-function portalTextoHorario(){
-  if(atletaLogado&&atletaLogado.coordenacao) return 'Coordenação: PSR e PSE liberados';
-  if(portalHorarioNovo()) return 'PSR - 06:00 as 16:30  PSE: 16:30 as 23:00';
-  return 'PSR - 06:00 as 15:00  PSE: 15:01 as 23:00';
-}
+function portalHorarioNovo(tipo='psr'){const cat=AE.categoria(aePortalId(),tipo);if(cat)return cat==='sub11'||cat==='sub12';const y=portalAnoNascimento();return y>=2014&&y<=2019;}
+function portalTextoHorario(){if(atletaLogado?.coordenacao)return 'Coordenação: PSR e PSE liberados';return (portalHorarioNovo('psr')?'PSR - 06:00 às 16:30':'PSR - 06:00 às 15:00')+'  '+(portalHorarioNovo('pse')?'PSE: 16:30 às 23:00':'PSE: 15:01 às 23:00');}
 
 let portalTreinoCache={iso:'',ok:true,loaded:false};
 function portalHojeISO(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
@@ -221,54 +208,39 @@ function portalCatsDoAno(ano){
  if(['2009','2010','2011','2012'].includes(a)) return ['sub16'];
  return [];
 }
-function portalPadraoTreino(cat,d){
- const dia=d.getDay();
- if(dia===0||dia===6) return false;
- if(cat==='sub11') return dia===1||dia===3||dia===5;
- return true;
-}
+function portalPadraoTreino(cat,d){const dia=d.getDay();if(!['sub11','sub12','sub13','sub16'].includes(cat))return false;return cat==='sub11'?[1,3,5].includes(dia):[1,2,3,4,5].includes(dia);}
 async function portalCarregarTreinoHoje(){
- if(atletaLogado&&atletaLogado.coordenacao){ portalTreinoCache={iso:'',ok:true,loaded:true}; return; }
- const iso=portalHojeISO();
- const agora=new Date();
- if(portalTreinoCache.loaded && portalTreinoCache.iso===iso) return;
- let cats=portalCatsDoAno(portalAnoNascimento());
- try{
-  const nome=atletaLogado&&atletaLogado.nomeCompleto;
-  const nasc=atletaLogado&&atletaLogado.nascimento;
-  if(nome){
-   const {data:ex}=await sb.from('avaliacao_diaria_extras').select('categoria').eq('nome_completo',nome).eq('nascimento',nasc||'');
-   const extra=[...new Set((ex||[]).map(r=>r.categoria).filter(Boolean))];
-   if(extra.length) cats=extra;
-  }
- }catch(e){}
- let excecoes=[];
- try{
-  const {data}=await sb.from('dias_treino_excecao').select('categoria,tem_treino').eq('data',iso);
-  excecoes=data||[];
- }catch(e){}
- const ok=cats.length
-  ? cats.some(cat=>{
-     const e=excecoes.find(x=>x.categoria===cat);
-     if(e) return !!e.tem_treino;
-     return portalPadraoTreino(cat,agora);
-    })
-  : (agora.getDay()>=1&&agora.getDay()<=5);
- portalTreinoCache={iso,ok,loaded:true};
+ if(atletaLogado?.coordenacao){portalTreinoCache={iso:portalHojeISO(),ok:true,psr:true,pse:true,loaded:true,loadedAt:Date.now()};portalCalendarioStatus('');return;}
+ const key=AE.key(aePortalId()),iso=portalHojeISO();if(!atletaLogado||!key){portalTreinoCache={loaded:false,ok:false};return;}
+ const context=key+'|'+iso+'|'+portalCalendarioVersao;if(portalCalendarioPendente?.context===context)return portalCalendarioPendente.promise;
+ const request={context,promise:null};
+ portalTreinoCache={iso,key,psr:false,pse:false,loaded:false,ok:false};
+ request.promise=(async()=>{
+  try{
+   await AE.load(true);
+   if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso)return;
+   const cat=AE.categoria(aePortalId(),'calendario');if(!cat)throw new Error('Categoria de calendário não identificada.');
+   const {data,error}=await sb.from('dias_treino_excecao').select('categoria,psr_liberado,pse_liberado').eq('data',iso);if(error)throw error;
+   if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso||AE.categoria(aePortalId(),'calendario')!==cat)return;
+   const ex=(data||[]).find(e=>e.categoria===cat);
+   if(ex&&(typeof ex.psr_liberado!=='boolean'||typeof ex.pse_liberado!=='boolean'))throw new Error('SQL do calendário separado não instalado.');
+   const pad=portalPadraoTreino(cat,new Date());
+   portalTreinoCache={iso,key,cat,psr:ex?ex.psr_liberado:pad,pse:ex?ex.pse_liberado:pad,loaded:true,ok:true,loadedAt:Date.now()};portalCalendarioStatus('');
+  }catch(e){
+   if(portalCalendarioPendente===request&&atletaLogado&&AE.key(aePortalId())===key&&portalHojeISO()===iso){portalTreinoCache={iso,key,psr:false,pse:false,loaded:false,ok:false};portalCalendarioStatus('Não foi possível consultar a liberação de PSR/PSE. Verifique a conexão e a atualização do calendário.');}
+   console.warn('Calendário PSR/PSE:',e);
+  }finally{if(portalCalendarioPendente===request)portalCalendarioPendente=null;}
+ })();portalCalendarioPendente=request;return request.promise;
 }
 
 function portalDentroHorario(tipo){
-  if(atletaLogado&&atletaLogado.coordenacao)return true;
-  if(portalTreinoCache.loaded && !portalTreinoCache.ok) return false;
-  const agora=new Date();
-  const dia=agora.getDay(); // 0 domingo, 6 sábado
-  const hora=agora.getHours()+agora.getMinutes()/60;
-  const diaUtil=dia>=1&&dia<=5;
-  if(!diaUtil)return false;
-  const novo=portalHorarioNovo();
-  if(tipo==='psr') return novo ? (hora>=6 && hora<16.5) : (hora>=6 && hora<15);
-  if(tipo==='pse') return novo ? (hora>=16.5 && hora<23) : (hora>=(15+1/60) && hora<23);
-  return false;
+ if(!['psr','pse'].includes(tipo))return false;
+ if(atletaLogado?.coordenacao)return true;
+ if(!atletaLogado||!AE.estado.ready||!portalTreinoCache.loaded||!portalTreinoCache.ok||portalTreinoCache.iso!==portalHojeISO()||portalTreinoCache.key!==AE.key(aePortalId())||portalTreinoCache.cat!==AE.categoria(aePortalId(),'calendario')||Date.now()-(portalTreinoCache.loadedAt||0)>60000||!portalTreinoCache[tipo])return false;
+ const agora=new Date(),hora=agora.getHours()+agora.getMinutes()/60,novo=portalHorarioNovo(tipo);
+ // O calendário decide o dia, inclusive sábados e domingos. Horários mantidos.
+ if(tipo==='psr')return novo?(hora>=6&&hora<16.5):(hora>=6&&hora<15);
+ return novo?(hora>=16.5&&hora<23):(hora>=(15+1/60)&&hora<23);
 }
 function respostaQuestionarioPreenchidaPortal(tipo,resposta){
   const obj=resposta&&resposta[tipo];
@@ -318,23 +290,17 @@ async function atualizarBotoesQuestionariosPortal(){
 }
 function normalizarPortalDocumento(v){return String(v||'').trim().replace(/\s+/g,' ');}
 function registroTemArquivoPortal(reg){return !!(reg && (reg.public_url || reg.storage_path));}
-function atletaExtraNoRegistroPortal(reg){
-  if(!atletaLogado||!reg||!Array.isArray(reg.atletas))return false;
-  const nome=normalizarPortalDocumento(atletaLogado.nomeCompleto);
-  const ano=normalizarPortalDocumento(anoAtleta(atletaLogado.row));
-  return reg.atletas.some(a=>normalizarPortalDocumento(a.nomeCompleto||a.nome_completo||a.nome)===nome && normalizarPortalDocumento(a.ano)===ano);
-}
+function atletaExtraNoRegistroPortal(reg,tipo='trabalho'){const r=AE.vinculo(aePortalId());return !!r&&r[tipo]===true&&reg?.categoria_id===AE.categoriaAno(r.ano_destino);}
 function registroPadraoAnoPortal(reg){
   if(!atletaLogado||!reg)return false;
   const ano=normalizarPortalDocumento(anoAtleta(atletaLogado.row));
   const anos=Array.isArray(reg.anos_padrao)?reg.anos_padrao.map(normalizarPortalDocumento):[];
   return anos.includes(ano);
 }
-function escolherRegistroDocumentoPortal(registros){
-  const validos=(registros||[]).filter(registroTemArquivoPortal).sort((a,b)=>new Date(b.atualizado_em||0)-new Date(a.atualizado_em||0));
-  const extras=validos.filter(atletaExtraNoRegistroPortal);
-  if(extras.length)return extras[0];
-  return validos.find(registroPadraoAnoPortal)||null;
+function escolherRegistroDocumentoPortal(registros,tipo='trabalho'){
+ if(!AE.estado.ready)return null;
+ const id=aePortalId(),cat=AE.categoria(id,tipo);
+ return (registros||[]).filter(registroTemArquivoPortal).filter(r=>cat?r.categoria_id===cat:(r.anos_padrao||[]).map(String).includes(id.ano)).sort((a,b)=>new Date(b.atualizado_em||0)-new Date(a.atualizado_em||0))[0]||null;
 }
 function documentoEstaVistoNoAcessoPortal(acessos, reg){
   const chave=chaveDocumentoPortal(reg);
@@ -379,12 +345,13 @@ async function carregarDocumentosPortalAtleta(){
   if(btnTrabalho){btnTrabalho.style.display='none';btnTrabalho.classList.remove('documento-visto','documento-novo');}
   if(btnPlanejamento){btnPlanejamento.style.display='none';btnPlanejamento.classList.remove('documento-visto','documento-novo');}
   try{
+    await AE.load();
     const [td,ps]=await Promise.all([
       sb.from('trabalhos_diarios').select('*'),
       sb.from('planejamentos_semanais').select('*')
     ]);
-    if(!td.error) documentosPortalAtleta.trabalho=escolherRegistroDocumentoPortal(td.data||[]);
-    if(!ps.error) documentosPortalAtleta.planejamento=escolherRegistroDocumentoPortal(ps.data||[]);
+    if(!td.error) documentosPortalAtleta.trabalho=escolherRegistroDocumentoPortal(td.data||[],'trabalho');
+    if(!ps.error) documentosPortalAtleta.planejamento=escolherRegistroDocumentoPortal(ps.data||[],'planejamento');
 
     const [trabalhoVisto, planejamentoVisto] = await Promise.all([
       documentosPortalAtleta.trabalho ? documentoAtualVistoPortal('trabalho_diario', documentosPortalAtleta.trabalho) : Promise.resolve(false),
@@ -506,22 +473,30 @@ async function registrarAcessoDocumentoPortal(tipo, reg, bucket){
     console.warn('Não foi possível registrar abertura do documento:', e);
   }
 }
-function abrirTrabalhoDiarioPortal(){
+async function abrirTrabalhoDiarioPortal(){
+  // Reserva a aba durante o clique: evita bloqueio de popup após a sincronização.
+  const janela=window.open('about:blank','_blank');if(janela)janela.opener=null;
+  try{await AE.load(true);}catch(e){if(janela)janela.close();alert(AE.estado.error);return;}
+  await carregarDocumentosPortalAtleta();
   const reg=documentosPortalAtleta.trabalho;
   const url=urlDocumentoPortal(reg,'trabalhos-diarios');
-  if(!url)return alert('Nenhum trabalho diário disponível.');
-  window.open(url,'_blank','noopener,noreferrer');
+  if(!url){if(janela)janela.close();return alert('Nenhum trabalho diário disponível.');}
+  if(janela)janela.location.replace(url);else window.location.assign(url);
   registrarAcessoDocumentoPortal('trabalho_diario', reg, 'trabalhos-diarios').then(()=>{
     documentosPortalAtleta.trabalhoVisto=true;
     aplicarEstadoBotaoDocumentoPortal('trabalho');
     atualizarSinalLogoENotificacoesPortal();
   });
 }
-function abrirPlanejamentoSemanalPortal(){
+async function abrirPlanejamentoSemanalPortal(){
+  // Reserva a aba durante o clique: evita bloqueio de popup após a sincronização.
+  const janela=window.open('about:blank','_blank');if(janela)janela.opener=null;
+  try{await AE.load(true);}catch(e){if(janela)janela.close();alert(AE.estado.error);return;}
+  await carregarDocumentosPortalAtleta();
   const reg=documentosPortalAtleta.planejamento;
   const url=urlDocumentoPortal(reg,'planejamentos-semanais');
-  if(!url)return alert('Nenhum planejamento semanal disponível.');
-  window.open(url,'_blank','noopener,noreferrer');
+  if(!url){if(janela)janela.close();return alert('Nenhum planejamento semanal disponível.');}
+  if(janela)janela.location.replace(url);else window.location.assign(url);
   registrarAcessoDocumentoPortal('planejamento_semanal', reg, 'planejamentos-semanais').then(()=>{
     documentosPortalAtleta.planejamentoVisto=true;
     aplicarEstadoBotaoDocumentoPortal('planejamento');
@@ -689,7 +664,7 @@ function ligarDuploCliqueFotoPortal(url){
   if(n-last<450){ abrir(); last=0; } else last=n;
  });
 }
-function sairPortalAtleta(){sessionStorage.removeItem('portal_atleta_logado');portalLimparLoginLocal();atletaLogado=null;window._portalPsrEnviado=false;window._portalPseEnviado=false;documentosPortalAtleta={trabalho:null,planejamento:null,trabalhoVisto:false,planejamentoVisto:false};atualizarSinalLogoENotificacoesPortal();const actionPanel=document.getElementById('portal-action-panel');if(actionPanel)actionPanel.style.display='none';const docs=document.getElementById('portal-documentos-buttons');if(docs)docs.style.display='none';goleiroInfoPortalAtleta=null;preparacaoFisicaRespostasAtuais=[];fecharPreparacaoFisicaPortal();document.getElementById('ficha-screen').classList.remove('active');document.getElementById('login-screen').classList.add('active');document.getElementById('login-senha').value='';resetarOlhoSenhaPortal();const chk=document.getElementById('login-manter-conectado');if(chk)chk.checked=true;}
+function sairPortalAtleta(){portalCalendarioVersao++;portalCalendarioPendente=null;portalCalendarioStatus('');portalTreinoCache={iso:'',loaded:false,ok:false};sessionStorage.removeItem('portal_atleta_logado');portalLimparLoginLocal();atletaLogado=null;window._portalPsrEnviado=false;window._portalPseEnviado=false;documentosPortalAtleta={trabalho:null,planejamento:null,trabalhoVisto:false,planejamentoVisto:false};atualizarSinalLogoENotificacoesPortal();const actionPanel=document.getElementById('portal-action-panel');if(actionPanel)actionPanel.style.display='none';const docs=document.getElementById('portal-documentos-buttons');if(docs)docs.style.display='none';goleiroInfoPortalAtleta=null;preparacaoFisicaRespostasAtuais=[];fecharPreparacaoFisicaPortal();document.getElementById('ficha-screen').classList.remove('active');document.getElementById('login-screen').classList.add('active');document.getElementById('login-senha').value='';resetarOlhoSenhaPortal();const chk=document.getElementById('login-manter-conectado');if(chk)chk.checked=true;}
 async function tentarRestaurarSessao(){const s=sessionStorage.getItem('portal_atleta_logado');if(!s)return;try{const obj=JSON.parse(s);const row=atletasBanco.find(r=>nomeCompleto(r)===obj.nomeCompleto&&nascimento(r)===obj.nascimento);if(row)mostrarFicha(row);}catch(e){}}
 
 function portalEhAppNativo(){
@@ -813,6 +788,7 @@ async function buscarRespostaDiariaPortal(data=dataHojePortalISO()){
 }
 async function salvarRespostaDiariaPortal(tipo,valor){
   if(!garantirAtletaLogado())return false;
+  await portalCarregarTreinoHoje();if(!portalDentroHorario(tipo)){alert('Questionário indisponível para sua categoria neste dia/horário.');return false;}
   const data=dataHojePortalISO();
   const existente=await buscarRespostaDiariaPortal(data);
   const payload={
@@ -886,7 +862,8 @@ function psrValorSelecionado(nome){
 }
 async function abrirModalPSR(){
   if(!garantirAtletaLogado())return;
-  if(!portalDentroHorario('psr')){alert(portalHorarioNovo()?'O PSR pode ser preenchido de segunda a sexta, das 06:00 às 16:30.':'O PSR pode ser preenchido de segunda a sexta, das 06:00 às 15:00.');return;}
+  await portalCarregarTreinoHoje();
+  if(!portalDentroHorario('psr')){alert(portalMensagemIndisponivel('psr'));return;}
   const existente=await buscarRespostaDiariaPortal();
   const psr=(existente&&existente.psr)||{};
   const modal=criarModalPortalDiario();
@@ -921,7 +898,8 @@ async function salvarPSRPortal(){
 }
 async function abrirModalPSE(){
   if(!garantirAtletaLogado())return;
-  if(!portalDentroHorario('pse')){alert(portalHorarioNovo()?'O PSE pode ser preenchido de segunda a sexta, das 16:30 às 23:00.':'O PSE pode ser preenchido de segunda a sexta, das 16:00 às 23:00.');return;}
+  await portalCarregarTreinoHoje();
+  if(!portalDentroHorario('pse')){alert(portalMensagemIndisponivel('pse'));return;}
   const existente=await buscarRespostaDiariaPortal();
   const pse=(existente&&existente.pse)||{};
   const modal=criarModalPortalDiario();
@@ -943,3 +921,81 @@ async function salvarPSEPortal(){
     setTimeout(fecharModalDiario,650);
   }
 }
+
+/* Atletas Extras — fonte única Supabase, compartilhada pelo sistema e portal SITE. */
+/* Atletas Extras — fonte única Supabase, compartilhada pelo sistema e portal SITE. */
+function criarRegistroAtletasExtras(cliente){
+ const categorias={sub11:{label:'Sub 11',anos:['2015','2016','2017','2018']},sub12:{label:'Sub 12',anos:['2014']},sub13:{label:'Sub 13',anos:['2013']},sub16:{label:'Sub 16',anos:['2009','2010','2011','2012']}};
+ const modulos={trabalho:'Trabalho Diário',planejamento:'Planejamento Semanal',psr:'PSR',pse:'PSE',avd:'Avaliação Diária',fisico:'Relatório Físico',monitoramento:'Monitoramento',calendario:'Calendário (liberação do Portal)',testes:'Testes Físicos'};
+ const estado={rows:[],map:new Map(),ready:false,error:'',loadedAt:0,promise:null};
+ const listeners=new Set();
+ function nome(v){return String(v||'').trim().replace(/\s+/g,' ').toLowerCase();}
+ function data(v){
+  if(v instanceof Date && !isNaN(v)) return v.toISOString().slice(0,10);
+  const s=String(v||'').trim();let m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);if(m)return m[1]+'-'+m[2]+'-'+m[3];
+  m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);if(m)return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
+  const n=Number(s);if(s && Number.isFinite(n)&&n>1000&&n<60000)return new Date(Math.floor(n-25569)*86400000).toISOString().slice(0,10);
+  return '';
+ }
+ function identidade(v){const a=v&&v.id&&typeof v.id==='object'?v.id:(v||{});return {nomeCompleto:a.nomeCompleto||a.nome_completo||'',nascimento:a.nascimento||a.data_nascimento||'',ano:String(a.ano||''),apelido:a.apelido||''};}
+ function key(v){const a=identidade(v),n=nome(a.nomeCompleto),d=data(a.nascimento);return n&&d?n+'||'+d:'';}
+ function categoriaAno(ano){return Object.keys(categorias).find(c=>categorias[c].anos.includes(String(ano)))||'';}
+ function origem(v){return categoriaAno(identidade(v).ano);}
+ function vinculo(v){return estado.map.get(key(v))||null;}
+ function ano(v,modulo){if(!estado.ready)return '';const r=vinculo(v);return r&&r[modulo]===true?String(r.ano_destino):identidade(v).ano;}
+ function categoria(v,modulo){return categoriaAno(ano(v,modulo));}
+ function extras(cat,modulo){if(!estado.ready)return [];return estado.rows.filter(r=>categoriaAno(r.ano_destino)===cat&&r[modulo]===true);}
+ function anos(v,lista,modulo){return estado.ready&&lista.map(String).includes(ano(v,modulo));}
+ function fotos(v,lista){const orig=identidade(v).ano,r=vinculo(v);return lista.map(String).includes(orig)||!!(estado.ready&&r&&lista.map(String).includes(String(r.ano_destino)));}
+ function emit(changed){listeners.forEach(fn=>{try{fn(changed);}catch(e){console.warn('Atualização de extras:',e);}});}
+ async function load(force=false){
+  if(estado.promise)return estado.promise;
+  if(!force&&estado.ready&&Date.now()-estado.loadedAt<20000)return estado.rows;
+  estado.promise=(async()=>{
+   try{
+    let rows=[];const page=500;
+    for(let from=0;;from+=page){
+     const {data:result,error}=await cliente.from('atletas_extras_anos').select('*').order('atleta_key').range(from,from+page-1);
+     if(error)throw error;
+     rows.push(...(result||[]));if(!result||result.length<page)break;
+    }
+    const changed=!estado.ready||JSON.stringify(rows)!==JSON.stringify(estado.rows);
+    estado.rows=rows;estado.map=new Map(rows.map(r=>[r.atleta_key,r]));estado.ready=true;estado.error='';estado.loadedAt=Date.now();emit(changed);return rows;
+   }catch(e){estado.error='Não foi possível sincronizar Atletas Extras. Verifique a conexão e a instalação do SQL.';emit(false);throw e;}
+   finally{estado.promise=null;}
+  })();return estado.promise;
+ }
+ let started=false;
+ function start(){
+  if(started)return;started=true;
+  load().catch(e=>console.warn(estado.error,e));
+  if(cliente.channel){cliente.channel('atletas-extras-anos-v2').on('postgres_changes',{event:'*',schema:'public',table:'atletas_extras_anos'},()=>load(true).catch(()=>{})).subscribe();}
+  setInterval(()=>{if(!document.hidden)load(true).catch(()=>{});},30000);
+  window.addEventListener('focus',()=>load(true).catch(()=>{}));
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(true).catch(()=>{});});
+ }
+ return {estado,categorias,modulos,nome,data,key,identidade,origem,vinculo,ano,categoriaAno,categoria,extras,anos,fotos,load,start,onChange:fn=>listeners.add(fn)};
+}
+
+
+function aePortalRow(r){return {nomeCompleto:nomeCompleto(r),nascimento:nascimento(r),ano:anoAtleta(r),apelido:apelido(r)};}
+function aePortalId(){return atletaLogado?.row?aePortalRow(atletaLogado.row):{nomeCompleto:atletaLogado?.nomeCompleto||'',nascimento:atletaLogado?.nascimento||'',ano:''};}
+function aePortalStatus(text){let b=document.getElementById('ae-portal-status');if(!b){b=document.createElement('div');b.id='ae-portal-status';b.setAttribute('role','status');document.body.prepend(b);}b.textContent=text||'';b.hidden=!text;}
+function aePortalBoot(){AE.onChange(changed=>{aePortalStatus(AE.estado.error);if(changed&&atletaLogado){portalTreinoCache={loaded:false,ok:false};mostrarFicha(atletaLogado.row);}});AE.start();}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',aePortalBoot);else setTimeout(aePortalBoot,0);
+
+let portalCalendarioPendente=null;
+let portalCalendarioVersao=0;
+function portalCalendarioStatus(text){let b=document.getElementById('portal-calendario-status');if(!b){b=document.createElement('div');b.id='portal-calendario-status';b.setAttribute('role','status');document.body.prepend(b);}b.textContent=text||'';b.hidden=!text;}
+function portalMensagemIndisponivel(tipo){
+ if(!portalTreinoCache.loaded||!portalTreinoCache.ok)return 'Não foi possível confirmar a liberação. Verifique a conexão e tente novamente.';
+ if(!portalTreinoCache[tipo])return tipo.toUpperCase()+' não está liberado para sua categoria nesta data.';
+ const horario=tipo==='psr'?(portalHorarioNovo(tipo)?'06:00 às 16:30':'06:00 às 15:00'):(portalHorarioNovo(tipo)?'16:30 às 23:00':'15:01 às 23:00');
+ return tipo.toUpperCase()+' disponível das '+horario+', nas datas liberadas no calendário.';
+}
+function portalCalendarioIniciar(){
+ const atualizar=()=>{if(atletaLogado&&!document.hidden)atualizarBotoesQuestionariosPortal().catch(e=>console.warn(e));};
+ if(sb.channel)sb.channel('calendario-psr-pse-v3').on('postgres_changes',{event:'*',schema:'public',table:'dias_treino_excecao'},()=>{portalCalendarioVersao++;portalTreinoCache.loaded=false;atualizar();}).subscribe();
+ setInterval(atualizar,30000);window.addEventListener('focus',atualizar);document.addEventListener('visibilitychange',atualizar);
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',portalCalendarioIniciar);else setTimeout(portalCalendarioIniciar,0);
