@@ -1024,3 +1024,60 @@ button.portal-sair-btn{
 
 #portal-calendario-status{background:#fff1cc;color:#763d00;border:1px solid #e8bd67;padding:10px 14px;font-size:13px;line-height:1.4;text-align:center;}
 #portal-calendario-status[hidden]{display:none;}
+
+
+/* Autoavaliação do atleta: nota 1–5 ou DM dentro do modal PSE. */
+.pse-desempenho-options{
+  grid-template-columns:repeat(6,minmax(0,1fr));
+  gap:6px;
+  margin-bottom:16px;
+}
+.pse-desempenho-options label{min-width:0;}
+.pse-desempenho-options span{
+  min-height:68px;
+  flex-direction:column;
+  justify-content:center;
+  gap:4px;
+  padding:7px 3px;
+  text-align:center;
+  line-height:1.1;
+}
+.pse-desempenho-options strong{
+  width:36px;
+  min-width:0;
+  height:36px;
+  margin:0;
+  padding:0 4px;
+  border-radius:999px;
+  font-size:13px;
+}
+.pse-desempenho-options small{
+  display:block;
+  max-width:100%;
+  color:#555;
+  font-size:10px;
+  font-weight:800;
+  line-height:1.08;
+  overflow-wrap:anywhere;
+}
+.pse-desempenho-options input:checked+span small{color:#fff;}
+@media(max-width:460px){
+  .pse-desempenho-options{gap:4px;}
+  .pse-desempenho-options span{min-height:64px;padding:6px 2px;gap:3px;}
+  .pse-desempenho-options strong{width:32px;height:32px;font-size:12px;}
+  .pse-desempenho-options small{font-size:8px;}
+}
+@media(max-width:360px){
+  .pse-desempenho-options{gap:3px;}
+  .pse-desempenho-options strong{width:29px;height:29px;font-size:11px;}
+  .pse-desempenho-options small{font-size:7px;}
+}
+
+/* Escalas pré/pós-jogo: mesmas opções visuais do desempenho no PSE. */
+.jogo-nota-options-5{grid-template-columns:repeat(5,minmax(0,1fr));}
+.portal-jogo-card .portal-diario-question{margin-top:15px;}
+.portal-jogo-card .jogo-nota-options{margin-bottom:4px;}
+@media(max-width:460px){
+  .portal-jogo-card{padding:22px 16px;}
+  .portal-jogo-card .jogo-nota-options{gap:5px;}
+}

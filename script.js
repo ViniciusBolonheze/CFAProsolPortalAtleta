@@ -196,9 +196,21 @@ function portalAnoNascimento(){
   return n||0;
 }
 function portalHorarioNovo(tipo='psr'){const cat=AE.categoria(aePortalId(),tipo);if(cat)return cat==='sub11'||cat==='sub12';const y=portalAnoNascimento();return y>=2014&&y<=2019;}
-function portalTextoHorario(){if(atletaLogado?.coordenacao)return 'Coordenação: PSR e PSE liberados';return (portalHorarioNovo('psr')?'PSR - 06:00 às 16:30':'PSR - 06:00 às 15:00')+'  '+(portalHorarioNovo('pse')?'PSE: 16:30 às 23:00':'PSE: 15:01 às 23:00');}
+function portalTextoHorario(){
+ if(atletaLogado?.coordenacao)return 'Coordenação: todos os questionários liberados';
+ const psrNormal=portalHorarioNovo('psr')?'06:00 às 16:30':'06:00 às 15:00',pseNormal=portalHorarioNovo('pse')?'16:30 às 23:00':'15:01 às 23:00';
+ const jogo=portalTreinoCache.game||portalJogoStatusPadrao();
+ if(jogo.jogo_liberado&&!jogo.erro){
+  const pre=portalFormatarHoraJogo(jogo.pre_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pre_jogo_fecha),pos=portalFormatarHoraJogo(jogo.pos_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pos_jogo_fecha);
+  if(!jogo.convocacao_importada)return `Dia de Jogo — PSR ${psrNormal}; PSE aguardando convocação.`;
+  if(jogo.convocado)return `Convocado — PSR/Pré ${pre}; PSE/Pós ${pos}.`;
+  return `Não convocado — PSR ${psrNormal}; PSE ${jogo.treino_nao_convocados?pseNormal:'não liberado (sem treino)'}; Pré/Pós indisponíveis.`;
+ }
+ return 'PSR - '+psrNormal+'  PSE: '+pseNormal;
+}
 
 let portalTreinoCache={iso:'',ok:true,loaded:false};
+let portalJogoCache={key:'',loadedAt:0,config:null,promise:null};
 function portalHojeISO(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
 function portalCatsDoAno(ano){
  const a=String(ano||'');
@@ -209,42 +221,117 @@ function portalCatsDoAno(ano){
  return [];
 }
 function portalPadraoTreino(cat,d){const dia=d.getDay();if(!['sub11','sub12','sub13','sub16'].includes(cat))return false;return cat==='sub11'?[1,3,5].includes(dia):[1,2,3,4,5].includes(dia);}
+function portalJogoStatusPadrao(erro=false){return {jogo_liberado:false,pre_jogo_abre:null,pre_jogo_fecha:null,pos_jogo_abre:null,pos_jogo_fecha:null,convocacao_importada:false,treino_nao_convocados:false,convocado:false,jogo_categoria:null,aguardando_convocacao:false,erro};}
+async function portalCarregarJogoHoje(iso,cat,keyAtleta,catOrigem=cat){
+ if(!atletaLogado||!cat)return portalJogoStatusPadrao();
+ const key=[keyAtleta||AE.key(aePortalId()),iso,cat,catOrigem||cat].join('|');
+ if(portalJogoCache.key===key&&portalJogoCache.config&&Date.now()-portalJogoCache.loadedAt<60000)return portalJogoCache.config;
+ if(portalJogoCache.key===key&&portalJogoCache.promise)return portalJogoCache.promise;
+ const promise=(async()=>{
+  try{
+   let {data,error}=await sb.rpc('portal_jogo_status_atleta',{p_data:iso,p_categoria_representada:cat,p_categoria_origem:catOrigem||cat,p_nome_completo:atletaLogado.nomeCompleto,p_nascimento:atletaLogado.nascimento});
+   if(error)throw error;
+   if(typeof data==='string')data=JSON.parse(data);
+   if(!data||typeof data!=='object')return portalJogoStatusPadrao(true);
+   return {
+    jogo_liberado:data.jogo_liberado===true,
+    pre_jogo_abre:data.pre_jogo_abre||null,
+    pre_jogo_fecha:data.pre_jogo_fecha||null,
+    pos_jogo_abre:data.pos_jogo_abre||null,
+    pos_jogo_fecha:data.pos_jogo_fecha||null,
+    convocacao_importada:data.convocacao_importada===true,
+    treino_nao_convocados:data.treino_nao_convocados===true,
+    convocado:data.convocado===true,
+    jogo_categoria:data.jogo_categoria||null,
+    aguardando_convocacao:data.aguardando_convocacao===true,
+    erro:false
+   };
+  }catch(e){
+   console.warn('Configuração de jogo não carregada; mantendo PSR e bloqueando PSE/Pré/Pós por segurança:',e?.message||e);
+   return portalJogoStatusPadrao(true);
+  }
+ })();
+ portalJogoCache={key,loadedAt:0,config:null,promise};
+ const config=await promise;
+ if(portalJogoCache.key===key&&portalJogoCache.promise===promise)portalJogoCache={key,loadedAt:Date.now(),config,promise:null};
+ return config;
+}
 async function portalCarregarTreinoHoje(){
- if(atletaLogado?.coordenacao){portalTreinoCache={iso:portalHojeISO(),ok:true,psr:true,pse:true,loaded:true,loadedAt:Date.now()};portalCalendarioStatus('');return;}
+ if(atletaLogado?.coordenacao){portalTreinoCache={iso:portalHojeISO(),ok:true,psr:true,pse:true,loaded:true,loadedAt:Date.now(),game:null};portalCalendarioStatus('');return;}
  const key=AE.key(aePortalId()),iso=portalHojeISO();if(!atletaLogado||!key){portalTreinoCache={loaded:false,ok:false};return;}
  const context=key+'|'+iso+'|'+portalCalendarioVersao;if(portalCalendarioPendente?.context===context)return portalCalendarioPendente.promise;
  const request={context,promise:null};
- portalTreinoCache={iso,key,psr:false,pse:false,loaded:false,ok:false};
+ portalTreinoCache={iso,key,psr:false,pse:false,loaded:false,ok:false,game:null};
  request.promise=(async()=>{
   try{
    await AE.load(true);
    if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso)return;
    const cat=AE.categoria(aePortalId(),'calendario');if(!cat)throw new Error('Categoria de calendário não identificada.');
-   const {data,error}=await sb.from('dias_treino_excecao').select('categoria,psr_liberado,pse_liberado').eq('data',iso);if(error)throw error;
-   if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso||AE.categoria(aePortalId(),'calendario')!==cat)return;
+   const catOrigem=AE.origem(aePortalId())||cat;
+   const [calendario,game]=await Promise.all([
+    sb.from('dias_treino_excecao').select('categoria,psr_liberado,pse_liberado').eq('data',iso),
+    portalCarregarJogoHoje(iso,cat,key,catOrigem)
+   ]);
+   const {data,error}=calendario;if(error)throw error;
+   if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso||AE.categoria(aePortalId(),'calendario')!==cat||(AE.origem(aePortalId())||cat)!==catOrigem)return;
    const ex=(data||[]).find(e=>e.categoria===cat);
    if(ex&&(typeof ex.psr_liberado!=='boolean'||typeof ex.pse_liberado!=='boolean'))throw new Error('SQL do calendário separado não instalado.');
    const pad=portalPadraoTreino(cat,new Date());
-   portalTreinoCache={iso,key,cat,psr:ex?ex.psr_liberado:pad,pse:ex?ex.pse_liberado:pad,loaded:true,ok:true,loadedAt:Date.now()};portalCalendarioStatus('');
+   portalTreinoCache={iso,key,cat,psr:ex?ex.psr_liberado:pad,pse:ex?ex.pse_liberado:pad,loaded:true,ok:true,loadedAt:Date.now(),game};portalCalendarioStatus('');
   }catch(e){
-   if(portalCalendarioPendente===request&&atletaLogado&&AE.key(aePortalId())===key&&portalHojeISO()===iso){portalTreinoCache={iso,key,psr:false,pse:false,loaded:false,ok:false};portalCalendarioStatus('Não foi possível consultar a liberação de PSR/PSE. Verifique a conexão e a atualização do calendário.');}
+   if(portalCalendarioPendente===request&&atletaLogado&&AE.key(aePortalId())===key&&portalHojeISO()===iso){portalTreinoCache={iso,key,psr:false,pse:false,loaded:false,ok:false,game:null};portalCalendarioStatus('Não foi possível consultar a liberação de PSR/PSE. Verifique a conexão e a atualização do calendário.');}
    console.warn('Calendário PSR/PSE:',e);
   }finally{if(portalCalendarioPendente===request)portalCalendarioPendente=null;}
  })();portalCalendarioPendente=request;return request.promise;
 }
-
-function portalDentroHorario(tipo){
- if(!['psr','pse'].includes(tipo))return false;
- if(atletaLogado?.coordenacao)return true;
- if(!atletaLogado||!AE.estado.ready||!portalTreinoCache.loaded||!portalTreinoCache.ok||portalTreinoCache.iso!==portalHojeISO()||portalTreinoCache.key!==AE.key(aePortalId())||portalTreinoCache.cat!==AE.categoria(aePortalId(),'calendario')||Date.now()-(portalTreinoCache.loadedAt||0)>60000||!portalTreinoCache[tipo])return false;
+function portalHorarioNormalDentro(tipo){
  const agora=new Date(),hora=agora.getHours()+agora.getMinutes()/60,novo=portalHorarioNovo(tipo);
- // O calendário decide o dia, inclusive sábados e domingos. Horários mantidos.
  if(tipo==='psr')return novo?(hora>=6&&hora<16.5):(hora>=6&&hora<15);
- return novo?(hora>=16.5&&hora<23):(hora>=(15+1/60)&&hora<23);
+ if(tipo==='pse')return novo?(hora>=16.5&&hora<23):(hora>=(15+1/60)&&hora<23);
+ return false;
+}
+function portalMinutosDeHora(v){const p=String(v||'').split(':');if(p.length<2)return null;const h=Number(p[0]),m=Number(p[1]);return Number.isInteger(h)&&Number.isInteger(m)&&h>=0&&h<=23&&m>=0&&m<=59?h*60+m:null;}
+function portalDentroJanelaJogo(inicio,fim){
+ const a=portalMinutosDeHora(inicio),f=portalMinutosDeHora(fim),agora=new Date(),minutos=agora.getHours()*60+agora.getMinutes();
+  return a!==null&&f!==null&&minutos>=a&&minutos<f;
+}
+function portalDentroHorario(tipo){
+ if(!['psr','pse','pre_jogo','pos_jogo'].includes(tipo))return false;
+ if(atletaLogado?.coordenacao)return true;
+ if(!atletaLogado||!AE.estado.ready||!portalTreinoCache.loaded||!portalTreinoCache.ok||portalTreinoCache.iso!==portalHojeISO()||portalTreinoCache.key!==AE.key(aePortalId())||portalTreinoCache.cat!==AE.categoria(aePortalId(),'calendario')||Date.now()-(portalTreinoCache.loadedAt||0)>60000)return false;
+ const jogo=portalTreinoCache.game||portalJogoStatusPadrao();
+ if(tipo==='pre_jogo'||tipo==='pos_jogo'){
+  if(jogo.erro||!jogo.jogo_liberado||!jogo.convocacao_importada||!jogo.convocado)return false;
+  return tipo==='pre_jogo'?portalDentroJanelaJogo(jogo.pre_jogo_abre,jogo.pre_jogo_fecha):portalDentroJanelaJogo(jogo.pos_jogo_abre,jogo.pos_jogo_fecha);
+ }
+ if(jogo.erro&&tipo==='pse')return false;
+ if(jogo.jogo_liberado){
+  // Só os convocados usam as janelas personalizadas de jogo. Não convocados
+  // mantêm os horários habituais; Jogo continua soberano sobre as antigas exceções.
+  if(tipo==='psr'){
+   if(!jogo.convocacao_importada||!jogo.convocado)return portalHorarioNormalDentro('psr');
+   return portalDentroJanelaJogo(jogo.pre_jogo_abre,jogo.pre_jogo_fecha);
+  }
+  if(tipo==='pse'){
+   if(!jogo.convocacao_importada)return false;
+   if(jogo.convocado)return portalDentroJanelaJogo(jogo.pos_jogo_abre,jogo.pos_jogo_fecha);
+   if(!jogo.treino_nao_convocados)return false;
+   return portalHorarioNormalDentro('pse');
+  }
+ }
+ if(!portalTreinoCache[tipo])return false;
+ return portalHorarioNormalDentro(tipo);
 }
 function respostaQuestionarioPreenchidaPortal(tipo,resposta){
   const obj=resposta&&resposta[tipo];
   if(!obj||typeof obj!=='object')return false;
+  if(tipo==='pre_jogo'){
+    return [obj.confianca,obj.nervosismo].every(v=>Number.isInteger(Number(v))&&Number(v)>=1&&Number(v)<=5);
+  }
+  if(tipo==='pos_jogo'){
+    if(obj.status==='nao_entrou')return true;
+    return obj.status==='jogou'&&Number.isInteger(Number(obj.valor))&&Number(obj.valor)>=1&&Number(obj.valor)<=5;
+  }
   if(obj.preenchido_em)return true;
   if(tipo==='psr'){
     return ['sono','fadiga','dor_muscular','estresse_mental','motivacao'].every(k=>obj[k]!==undefined&&obj[k]!==null&&obj[k]!=='');
@@ -261,6 +348,8 @@ async function atualizarBotoesQuestionariosPortal(){
   const panel=document.getElementById('portal-action-panel');
   const psrBtn=document.getElementById('portal-btn-psr');
   const pseBtn=document.getElementById('portal-btn-pse');
+  const preBtn=document.getElementById('portal-btn-pre-jogo');
+  const posBtn=document.getElementById('portal-btn-pos-jogo');
   const info=document.getElementById('portal-horario-info');
   if(!panel)return;
   if(!atletaLogado){
@@ -268,24 +357,38 @@ async function atualizarBotoesQuestionariosPortal(){
     if(info)info.style.display='none';
     aplicarEstadoQuestionarioPortal(psrBtn,false,'Percepção Subjetiva de Recuperação','PSR já enviado hoje');
     aplicarEstadoQuestionarioPortal(pseBtn,false,'Percepção Subjetiva de Esforço','PSE já enviado hoje');
+    aplicarEstadoQuestionarioPortal(preBtn,false,'Pré-Jogo','Pré-Jogo já enviado hoje');
+    aplicarEstadoQuestionarioPortal(posBtn,false,'Pós-Jogo','Pós-Jogo já enviado hoje');
     return;
   }
   await portalCarregarTreinoHoje();
   const podePSR=portalDentroHorario('psr');
   const podePSE=portalDentroHorario('pse');
+  const podePre=portalDentroHorario('pre_jogo');
+  const podePos=portalDentroHorario('pos_jogo');
   if(psrBtn)psrBtn.style.display=podePSR?'inline-flex':'none';
   if(pseBtn)pseBtn.style.display=podePSE?'inline-flex':'none';
-  panel.style.display=(podePSR||podePSE)?'flex':'none';
+  if(preBtn)preBtn.style.display=podePre?'inline-flex':'none';
+  if(posBtn)posBtn.style.display=podePos?'inline-flex':'none';
+  panel.style.display=(podePSR||podePSE||podePre||podePos)?'flex':'none';
   if(info){
     info.style.display='inline-flex';
     info.textContent=portalTextoHorario();
   }
   let respostaHoje=null;
-  try{respostaHoje=await buscarRespostaDiariaPortal(dataHojePortalISO());}catch(e){console.warn('Não foi possível verificar PSR/PSE enviados:',e);}
-  aplicarEstadoQuestionarioPortal(psrBtn,respostaQuestionarioPreenchidaPortal('psr',respostaHoje),'Preencher PSR','PSR já enviado hoje');
-  aplicarEstadoQuestionarioPortal(pseBtn,respostaQuestionarioPreenchidaPortal('pse',respostaHoje),'Preencher PSE','PSE já enviado hoje');
-  window._portalPsrEnviado=respostaQuestionarioPreenchidaPortal('psr',respostaHoje);
-  window._portalPseEnviado=respostaQuestionarioPreenchidaPortal('pse',respostaHoje);
+  try{respostaHoje=await buscarRespostaDiariaPortal(dataHojePortalISO());}catch(e){console.warn('Não foi possível verificar questionários enviados:',e);}
+  const enviadoPSR=respostaQuestionarioPreenchidaPortal('psr',respostaHoje);
+  const enviadoPSE=respostaQuestionarioPreenchidaPortal('pse',respostaHoje);
+  const enviadoPre=respostaQuestionarioPreenchidaPortal('pre_jogo',respostaHoje);
+  const enviadoPos=respostaQuestionarioPreenchidaPortal('pos_jogo',respostaHoje);
+  aplicarEstadoQuestionarioPortal(psrBtn,enviadoPSR,'Preencher PSR','PSR já enviado hoje');
+  aplicarEstadoQuestionarioPortal(pseBtn,enviadoPSE,'Preencher PSE','PSE já enviado hoje');
+  aplicarEstadoQuestionarioPortal(preBtn,enviadoPre,'Preencher Pré-Jogo','Pré-Jogo já enviado hoje');
+  aplicarEstadoQuestionarioPortal(posBtn,enviadoPos,'Preencher Pós-Jogo','Pós-Jogo já enviado hoje');
+  window._portalPsrEnviado=enviadoPSR;
+  window._portalPseEnviado=enviadoPSE;
+  window._portalPreJogoEnviado=enviadoPre;
+  window._portalPosJogoEnviado=enviadoPos;
   atualizarSinalLogoENotificacoesPortal();
 }
 function normalizarPortalDocumento(v){return String(v||'').trim().replace(/\s+/g,' ');}
@@ -664,7 +767,7 @@ function ligarDuploCliqueFotoPortal(url){
   if(n-last<450){ abrir(); last=0; } else last=n;
  });
 }
-function sairPortalAtleta(){portalCalendarioVersao++;portalCalendarioPendente=null;portalCalendarioStatus('');portalTreinoCache={iso:'',loaded:false,ok:false};sessionStorage.removeItem('portal_atleta_logado');portalLimparLoginLocal();atletaLogado=null;window._portalPsrEnviado=false;window._portalPseEnviado=false;documentosPortalAtleta={trabalho:null,planejamento:null,trabalhoVisto:false,planejamentoVisto:false};atualizarSinalLogoENotificacoesPortal();const actionPanel=document.getElementById('portal-action-panel');if(actionPanel)actionPanel.style.display='none';const docs=document.getElementById('portal-documentos-buttons');if(docs)docs.style.display='none';goleiroInfoPortalAtleta=null;preparacaoFisicaRespostasAtuais=[];fecharPreparacaoFisicaPortal();document.getElementById('ficha-screen').classList.remove('active');document.getElementById('login-screen').classList.add('active');document.getElementById('login-senha').value='';resetarOlhoSenhaPortal();const chk=document.getElementById('login-manter-conectado');if(chk)chk.checked=true;}
+function sairPortalAtleta(){portalCalendarioVersao++;portalCalendarioPendente=null;portalCalendarioStatus('');portalTreinoCache={iso:'',loaded:false,ok:false};portalJogoCache={key:'',loadedAt:0,config:null,promise:null};sessionStorage.removeItem('portal_atleta_logado');portalLimparLoginLocal();atletaLogado=null;window._portalPsrEnviado=false;window._portalPseEnviado=false;window._portalPreJogoEnviado=false;window._portalPosJogoEnviado=false;documentosPortalAtleta={trabalho:null,planejamento:null,trabalhoVisto:false,planejamentoVisto:false};atualizarSinalLogoENotificacoesPortal();const actionPanel=document.getElementById('portal-action-panel');if(actionPanel)actionPanel.style.display='none';const docs=document.getElementById('portal-documentos-buttons');if(docs)docs.style.display='none';goleiroInfoPortalAtleta=null;preparacaoFisicaRespostasAtuais=[];fecharPreparacaoFisicaPortal();document.getElementById('ficha-screen').classList.remove('active');document.getElementById('login-screen').classList.add('active');document.getElementById('login-senha').value='';resetarOlhoSenhaPortal();const chk=document.getElementById('login-manter-conectado');if(chk)chk.checked=true;}
 async function tentarRestaurarSessao(){const s=sessionStorage.getItem('portal_atleta_logado');if(!s)return;try{const obj=JSON.parse(s);const row=atletasBanco.find(r=>nomeCompleto(r)===obj.nomeCompleto&&nascimento(r)===obj.nascimento);if(row)mostrarFicha(row);}catch(e){}}
 
 function portalEhAppNativo(){
@@ -788,6 +891,7 @@ async function buscarRespostaDiariaPortal(data=dataHojePortalISO()){
 }
 async function salvarRespostaDiariaPortal(tipo,valor){
   if(!garantirAtletaLogado())return false;
+  if(!['psr','pse','pre_jogo','pos_jogo'].includes(tipo))return false;
   await portalCarregarTreinoHoje();if(!portalDentroHorario(tipo)){alert('Questionário indisponível para sua categoria neste dia/horário.');return false;}
   const data=dataHojePortalISO();
   const existente=await buscarRespostaDiariaPortal(data);
@@ -797,6 +901,8 @@ async function salvarRespostaDiariaPortal(tipo,valor){
     data,
     psr:(existente&&existente.psr)||{},
     pse:(existente&&existente.pse)||{},
+    pre_jogo:(existente&&existente.pre_jogo)||{},
+    pos_jogo:(existente&&existente.pos_jogo)||{},
     atualizado_em:new Date().toISOString()
   };
   payload[tipo]=valor;
@@ -902,8 +1008,19 @@ async function abrirModalPSE(){
   if(!portalDentroHorario('pse')){alert(portalMensagemIndisponivel('pse'));return;}
   const existente=await buscarRespostaDiariaPortal();
   const pse=(existente&&existente.pse)||{};
+  const desempenhoAtual=pse.desempenho_treino;
+  const desempenhoOpcoes=[
+    {valor:9,titulo:'DM',texto:'Lesionado'},
+    {valor:1,titulo:'1',texto:'Muito fraco'},
+    {valor:2,titulo:'2',texto:'Fraco'},
+    {valor:3,titulo:'3',texto:'Médio'},
+    {valor:4,titulo:'4',texto:'Bom'},
+    {valor:5,titulo:'5',texto:'Muito bom'}
+  ];
   const modal=criarModalPortalDiario();
-  modal.innerHTML=`<div class="portal-diario-card portal-pse-card"><button class="portal-diario-close" onclick="fecharModalDiario()">×</button><h2>PSE</h2><p class="portal-diario-sub">Percepção Subjetiva de Esforço - ${dataHojePortalBR()}</p><div class="portal-diario-question">Como foi seu treino hoje?</div><div class="pse-options">${[
+  // Mantém campos já existentes no objeto PSE caso o atleta edite uma resposta.
+  modal.__portalPseOriginal=pse;
+  modal.innerHTML=`<div class="portal-diario-card portal-pse-card"><button class="portal-diario-close" onclick="fecharModalDiario()">×</button><h2>PSE</h2><p class="portal-diario-sub">Percepção Subjetiva de Esforço - ${dataHojePortalBR()}</p><div class="portal-diario-question">Qual seu desempenho no treino de hoje?</div><div class="pse-options pse-desempenho-options" role="radiogroup" aria-label="Desempenho no treino">${desempenhoOpcoes.map(o=>`<label title="${o.titulo==='DM'?'DM — lesionado (só fortalecimento)':o.titulo+' — '+o.texto}"><input type="radio" name="pse-desempenho" value="${o.valor}" aria-label="${o.titulo==='DM'?'DM — lesionado (só fortalecimento)':o.titulo+' — '+o.texto}" ${String(desempenhoAtual)===String(o.valor)?'checked':''}><span><strong>${o.titulo}</strong><small>${o.texto}</small></span></label>`).join('')}</div><div class="portal-diario-question">Como foi seu treino hoje?</div><div class="pse-options">${[
     ['0','Repouso absoluto'],['1','Muito leve'],['2','Leve'],['3','Moderado'],['4','Um pouco pesado'],['5','Pesado'],['6','Muito pesado'],['7','Esforço máximo']
   ].map(([v,t])=>`<label><input type="radio" name="pse-valor" value="${v}"><span><strong>${v}</strong>${t}</span></label>`).join('')}</div><button class="portal-diario-save" onclick="salvarPSEPortal()">Salvar PSE</button><div id="portal-diario-msg" class="portal-diario-msg"></div></div>`;
   modal.style.display='flex';
@@ -911,12 +1028,83 @@ async function abrirModalPSE(){
   if(pse.valor!==undefined&&pse.valor!==null){const r=modal.querySelector(`input[name="pse-valor"][value="${pse.valor}"]`);if(r)r.checked=true;}
 }
 async function salvarPSEPortal(){
+  const desempenhoSel=document.querySelector('input[name="pse-desempenho"]:checked');
   const sel=document.querySelector('input[name="pse-valor"]:checked');
-  if(!sel){document.getElementById('portal-diario-msg').textContent='Selecione uma opção.';return;}
+  const msg=document.getElementById('portal-diario-msg');
+  if(!desempenhoSel){if(msg)msg.textContent='Selecione seu desempenho no treino.';return;}
+  if(!sel){if(msg)msg.textContent='Selecione como foi seu treino (PSE).';return;}
   const textos=['Repouso absoluto','Muito leve','Leve','Moderado','Um pouco pesado','Pesado','Muito pesado','Esforço máximo'];
-  const valor={valor:Number(sel.value),descricao:textos[Number(sel.value)]||'',preenchido_em:new Date().toISOString()};
+  const codigoDesempenho=Number(desempenhoSel.value);
+  const descricoesDesempenho={1:'Muito fraco',2:'Fraco',3:'Médio',4:'Bom',5:'Muito bom',9:'DM — lesionado (só fortalecimento)'};
+  const modal=document.getElementById('portal-diario-modal');
+  const pseOriginal=modal&&modal.__portalPseOriginal&&typeof modal.__portalPseOriginal==='object'?modal.__portalPseOriginal:{};
+  const valor={
+    ...pseOriginal,
+    valor:Number(sel.value),
+    descricao:textos[Number(sel.value)]||'',
+    desempenho_treino:codigoDesempenho,
+    desempenho_treino_descricao:descricoesDesempenho[codigoDesempenho]||'',
+    preenchido_em:new Date().toISOString()
+  };
   if(await salvarRespostaDiariaPortal('pse',valor)){
-    document.getElementById('portal-diario-msg').textContent='PSE salvo com sucesso.';
+    if(msg)msg.textContent='PSE salvo com sucesso.';
+    atualizarBotoesQuestionariosPortal();
+    setTimeout(fecharModalDiario,650);
+  }
+}
+
+const PORTAL_JOGO_LEGENDA={1:'Muito fraco',2:'Fraco',3:'Médio',4:'Bom',5:'Muito bom'};
+function portalJogoEscalaHTML(nome,valorAtual,incluirNaoEntrou=false){
+  const opcoes=[1,2,3,4,5].map(valor=>({valor:String(valor),titulo:String(valor),texto:PORTAL_JOGO_LEGENDA[valor]}));
+  if(incluirNaoEntrou)opcoes.push({valor:'nao_entrou',titulo:'-',texto:'Não entrou'});
+  const classeCinco=incluirNaoEntrou?'':' jogo-nota-options-5';
+  return `<div class="pse-options pse-desempenho-options jogo-nota-options${classeCinco}" role="radiogroup" aria-label="${nome==='jogo-pos-nota'?'Nota do desempenho pós-jogo':'Nota de 1 a 5'}">${opcoes.map(o=>{const textoA11y=o.valor==='nao_entrou'?'Não entrou no jogo':o.titulo+' — '+o.texto;return `<label title="${textoA11y}"><input type="radio" name="${nome}" value="${o.valor}" aria-label="${textoA11y}" ${String(valorAtual)===String(o.valor)?'checked':''}><span><strong>${o.titulo}</strong><small>${o.texto}</small></span></label>`;}).join('')}</div>`;
+}
+async function abrirModalPreJogo(){
+  if(!garantirAtletaLogado())return;
+  await portalCarregarTreinoHoje();
+  if(!portalDentroHorario('pre_jogo')){alert(portalMensagemIndisponivel('pre_jogo'));return;}
+  const existente=await buscarRespostaDiariaPortal();
+  const pre=(existente&&existente.pre_jogo)||{};
+  const modal=criarModalPortalDiario();
+  modal.innerHTML=`<div class="portal-diario-card portal-pse-card portal-jogo-card"><button class="portal-diario-close" onclick="fecharModalDiario()">×</button><h2>Pré-Jogo</h2><p class="portal-diario-sub">Avaliação antes do jogo - ${dataHojePortalBR()}</p><div class="portal-diario-question">Nível de confiança</div>${portalJogoEscalaHTML('jogo-confianca',pre.confianca,false)}<div class="portal-diario-question">Nível de nervosismo</div>${portalJogoEscalaHTML('jogo-nervosismo',pre.nervosismo,false)}<button class="portal-diario-save" onclick="salvarPreJogoPortal()">Salvar Pré-Jogo</button><div id="portal-diario-msg" class="portal-diario-msg"></div></div>`;
+  modal.style.display='flex';
+  registrarHistoricoModalDiarioPortal();
+}
+async function salvarPreJogoPortal(){
+  const confiancaSel=document.querySelector('input[name="jogo-confianca"]:checked');
+  const nervosismoSel=document.querySelector('input[name="jogo-nervosismo"]:checked');
+  const msg=document.getElementById('portal-diario-msg');
+  if(!confiancaSel||!nervosismoSel){if(msg)msg.textContent='Selecione uma nota para confiança e nervosismo.';return;}
+  const confianca=Number(confiancaSel.value),nervosismo=Number(nervosismoSel.value);
+  const valor={confianca,confianca_descricao:PORTAL_JOGO_LEGENDA[confianca],nervosismo,nervosismo_descricao:PORTAL_JOGO_LEGENDA[nervosismo],categoria_jogo:portalTreinoCache.game?.jogo_categoria||null,preenchido_em:new Date().toISOString()};
+  if(await salvarRespostaDiariaPortal('pre_jogo',valor)){
+    if(msg)msg.textContent='Pré-Jogo salvo com sucesso.';
+    atualizarBotoesQuestionariosPortal();
+    setTimeout(fecharModalDiario,650);
+  }
+}
+async function abrirModalPosJogo(){
+  if(!garantirAtletaLogado())return;
+  await portalCarregarTreinoHoje();
+  if(!portalDentroHorario('pos_jogo')){alert(portalMensagemIndisponivel('pos_jogo'));return;}
+  const existente=await buscarRespostaDiariaPortal();
+  const pos=(existente&&existente.pos_jogo)||{};
+  const notaAtual=pos.status==='nao_entrou'?'nao_entrou':pos.valor;
+  const modal=criarModalPortalDiario();
+  modal.innerHTML=`<div class="portal-diario-card portal-pse-card portal-jogo-card"><button class="portal-diario-close" onclick="fecharModalDiario()">×</button><h2>Pós-Jogo</h2><p class="portal-diario-sub">Avaliação após o jogo - ${dataHojePortalBR()}</p><div class="portal-diario-question">Qual sua nota para seu desempenho?</div>${portalJogoEscalaHTML('jogo-pos-nota',notaAtual,true)}<button class="portal-diario-save" onclick="salvarPosJogoPortal()">Salvar Pós-Jogo</button><div id="portal-diario-msg" class="portal-diario-msg"></div></div>`;
+  modal.style.display='flex';
+  registrarHistoricoModalDiarioPortal();
+}
+async function salvarPosJogoPortal(){
+  const sel=document.querySelector('input[name="jogo-pos-nota"]:checked');
+  const msg=document.getElementById('portal-diario-msg');
+  if(!sel){if(msg)msg.textContent='Selecione uma nota ou “-” se não entrou no jogo.';return;}
+  const naoEntrou=sel.value==='nao_entrou';
+  const nota=naoEntrou?null:Number(sel.value);
+  const valor={valor:nota,status:naoEntrou?'nao_entrou':'jogou',descricao:naoEntrou?'Não entrou':PORTAL_JOGO_LEGENDA[nota],nao_entrou:naoEntrou,categoria_jogo:portalTreinoCache.game?.jogo_categoria||null,preenchido_em:new Date().toISOString()};
+  if(await salvarRespostaDiariaPortal('pos_jogo',valor)){
+    if(msg)msg.textContent='Pós-Jogo salvo com sucesso.';
     atualizarBotoesQuestionariosPortal();
     setTimeout(fecharModalDiario,650);
   }
@@ -987,15 +1175,45 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 let portalCalendarioPendente=null;
 let portalCalendarioVersao=0;
 function portalCalendarioStatus(text){let b=document.getElementById('portal-calendario-status');if(!b){b=document.createElement('div');b.id='portal-calendario-status';b.setAttribute('role','status');document.body.prepend(b);}b.textContent=text||'';b.hidden=!text;}
+function portalFormatarHoraJogo(v){return String(v||'').slice(0,5);}
 function portalMensagemIndisponivel(tipo){
+ if(['pre_jogo','pos_jogo'].includes(tipo)){
+  if(atletaLogado?.coordenacao)return 'Questionário liberado para coordenação.';
+  const jogo=portalTreinoCache.game||portalJogoStatusPadrao();
+  if(jogo.erro)return 'Não foi possível verificar a convocação deste jogo. Tente novamente mais tarde.';
+  if(!jogo.jogo_liberado)return 'Pré-Jogo e Pós-Jogo não estão liberados no calendário.';
+  if(!jogo.convocacao_importada)return 'A convocação deste jogo ainda não foi importada.';
+  if(!jogo.convocado)return 'Questionário disponível apenas para atletas convocados.';
+  const ini=tipo==='pre_jogo'?jogo.pre_jogo_abre:jogo.pos_jogo_abre;
+  const fim=tipo==='pre_jogo'?jogo.pre_jogo_fecha:jogo.pos_jogo_fecha;
+  return tipo.toUpperCase()+' liberado das '+portalFormatarHoraJogo(ini)+' às '+portalFormatarHoraJogo(fim)+'.';
+ }
  if(!portalTreinoCache.loaded||!portalTreinoCache.ok)return 'Não foi possível confirmar a liberação. Verifique a conexão e tente novamente.';
- if(!portalTreinoCache[tipo])return tipo.toUpperCase()+' não está liberado para sua categoria nesta data.';
+ const jogo=portalTreinoCache.game||portalJogoStatusPadrao();
+ if(jogo.erro&&tipo==='pse')return 'Não foi possível consultar a configuração do jogo/convocação. O PSE fica bloqueado até a verificação ser concluída.';
  const horario=tipo==='psr'?(portalHorarioNovo(tipo)?'06:00 às 16:30':'06:00 às 15:00'):(portalHorarioNovo(tipo)?'16:30 às 23:00':'15:01 às 23:00');
+ if(jogo.jogo_liberado&&tipo==='psr'){
+  if(!jogo.convocacao_importada||!jogo.convocado)return 'Em dia de jogo, o PSR para não convocados/convocação pendente segue o horário normal: '+horario+'.';
+  return 'Para convocados, o PSR segue a janela Pré-Jogo: '+portalFormatarHoraJogo(jogo.pre_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pre_jogo_fecha)+'.';
+ }
+ if(jogo.jogo_liberado&&tipo==='pse'){
+  if(!jogo.convocacao_importada)return 'PSE aguarda a importação da convocação deste jogo.';
+  if(jogo.convocado)return 'Para convocados, o PSE segue a janela Pós-Jogo: '+portalFormatarHoraJogo(jogo.pos_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pos_jogo_fecha)+'.';
+  if(!jogo.treino_nao_convocados)return 'PSE não liberado para não convocados: não foi marcado treino. O PSR continua no horário normal.';
+  return 'Para não convocados com treino, o PSE segue o horário normal: '+horario+'.';
+ }
+ if(!portalTreinoCache[tipo])return tipo.toUpperCase()+' não está liberado para sua categoria nesta data.';
  return tipo.toUpperCase()+' disponível das '+horario+', nas datas liberadas no calendário.';
 }
 function portalCalendarioIniciar(){
  const atualizar=()=>{if(atletaLogado&&!document.hidden)atualizarBotoesQuestionariosPortal().catch(e=>console.warn(e));};
- if(sb.channel)sb.channel('calendario-psr-pse-v3').on('postgres_changes',{event:'*',schema:'public',table:'dias_treino_excecao'},()=>{portalCalendarioVersao++;portalTreinoCache.loaded=false;atualizar();}).subscribe();
+ const recarregar=()=>{portalCalendarioVersao++;portalCalendarioPendente=null;portalTreinoCache.loaded=false;portalJogoCache={key:'',loadedAt:0,config:null,promise:null};atualizar();};
+ if(sb.channel){
+  sb.channel('calendario-psr-pse-v3')
+   .on('postgres_changes',{event:'*',schema:'public',table:'dias_treino_excecao'},recarregar)
+   .on('postgres_changes',{event:'*',schema:'public',table:'portal_jogos_calendario'},recarregar)
+   .subscribe();
+ }
  setInterval(atualizar,30000);window.addEventListener('focus',atualizar);document.addEventListener('visibilitychange',atualizar);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',portalCalendarioIniciar);else setTimeout(portalCalendarioIniciar,0);
