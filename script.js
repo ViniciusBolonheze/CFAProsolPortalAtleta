@@ -195,10 +195,15 @@ function portalAnoNascimento(){
   const n=parseInt(String(anoAtleta(row)||'').replace(/\D/g,''),10);
   return n||0;
 }
-function portalHorarioNovo(tipo='psr'){const cat=AE.categoria(aePortalId(),tipo);if(cat)return cat==='sub11'||cat==='sub12';const y=portalAnoNascimento();return y>=2014&&y<=2019;}
+// Temporada 2027: a categoria lógica e a chave armazenada são coisas diferentes.
+function portalCategoriaAno2027(ano){const s=String(ano??'').trim();if(!/^\d{4}$/.test(s))return '';const n=Number(s);if(n===2012||n===2013)return 'sub15';if(n===2014)return 'sub13';if(n>=2015)return 'sub12';return '';}
+function portalChaveBanco2027(cat){return ({sub12:'sub12',sub13:'sub13',sub15:'sub16'})[cat]||'';}
+function portalHorarios2027(cat){return ({sub15:{psr:['06:00','14:00'],pse:['14:01','23:00']},sub13:{psr:['06:00','15:00'],pse:['15:01','23:00']},sub12:{psr:['06:00','16:00'],pse:['16:01','23:00']}})[cat]||null;}
+function portalHorarioTexto(tipo){const h=portalHorarios2027(AE.categoria(aePortalId(),tipo));return h&&h[tipo]?h[tipo].join(' às '):'horário indisponível';}
 function portalTextoHorario(){
  if(atletaLogado?.coordenacao)return 'Coordenação: todos os questionários liberados';
- const psrNormal=portalHorarioNovo('psr')?'06:00 às 16:30':'06:00 às 15:00',pseNormal=portalHorarioNovo('pse')?'16:30 às 23:00':'15:01 às 23:00';
+ if(portalTreinoCache.loaded&&portalTreinoCache.ok&&!portalTreinoCache.psr&&!portalTreinoCache.pse&&!portalTreinoCache.game?.jogo_liberado)return 'PSR/PSE não liberados nesta data.';
+ const psrNormal=portalHorarioTexto('psr'),pseNormal=portalHorarioTexto('pse');
  const jogo=portalTreinoCache.game||portalJogoStatusPadrao();
  if(jogo.jogo_liberado&&!jogo.erro){
   const pre=portalFormatarHoraJogo(jogo.pre_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pre_jogo_fecha),pos=portalFormatarHoraJogo(jogo.pos_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pos_jogo_fecha);
@@ -212,15 +217,8 @@ function portalTextoHorario(){
 let portalTreinoCache={iso:'',ok:true,loaded:false};
 let portalJogoCache={key:'',loadedAt:0,config:null,promise:null};
 function portalHojeISO(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
-function portalCatsDoAno(ano){
- const a=String(ano||'');
- if(['2015','2016','2017','2018'].includes(a)) return ['sub11'];
- if(a==='2014') return ['sub12'];
- if(a==='2013') return ['sub13'];
- if(['2009','2010','2011','2012'].includes(a)) return ['sub16'];
- return [];
-}
-function portalPadraoTreino(cat,d){const dia=d.getDay();if(!['sub11','sub12','sub13','sub16'].includes(cat))return false;return cat==='sub11'?[1,3,5].includes(dia):[1,2,3,4,5].includes(dia);}
+function portalCatsDoAno(ano){const cat=portalCategoriaAno2027(ano);return cat?[cat]:[];}
+function portalPadraoTreino(cat,d){if(!portalChaveBanco2027(cat)||!(d instanceof Date)||isNaN(d))return false;const iso=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;return iso.startsWith('2027-')&&iso>='2027-01-18'&&d.getDay()>=1&&d.getDay()<=5;}
 function portalJogoStatusPadrao(erro=false){return {jogo_liberado:false,pre_jogo_abre:null,pre_jogo_fecha:null,pos_jogo_abre:null,pos_jogo_fecha:null,convocacao_importada:false,treino_nao_convocados:false,convocado:false,jogo_categoria:null,aguardando_convocacao:false,erro};}
 async function portalCarregarJogoHoje(iso,cat,keyAtleta,catOrigem=cat){
  if(!atletaLogado||!cat)return portalJogoStatusPadrao();
@@ -229,7 +227,7 @@ async function portalCarregarJogoHoje(iso,cat,keyAtleta,catOrigem=cat){
  if(portalJogoCache.key===key&&portalJogoCache.promise)return portalJogoCache.promise;
  const promise=(async()=>{
   try{
-   let {data,error}=await sb.rpc('portal_jogo_status_atleta',{p_data:iso,p_categoria_representada:cat,p_categoria_origem:catOrigem||cat,p_nome_completo:atletaLogado.nomeCompleto,p_nascimento:atletaLogado.nascimento});
+   let {data,error}=await sb.rpc('portal_jogo_status_atleta',{p_data:iso,p_categoria_representada:portalChaveBanco2027(cat),p_categoria_origem:portalChaveBanco2027(catOrigem)||cat,p_nome_completo:atletaLogado.nomeCompleto,p_nascimento:atletaLogado.nascimento});
    if(error)throw error;
    if(typeof data==='string')data=JSON.parse(data);
    if(!data||typeof data!=='object')return portalJogoStatusPadrao(true);
@@ -268,13 +266,15 @@ async function portalCarregarTreinoHoje(){
    if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso)return;
    const cat=AE.categoria(aePortalId(),'calendario');if(!cat)throw new Error('Categoria de calendário não identificada.');
    const catOrigem=AE.origem(aePortalId())||cat;
+   // Não interpretar exceções ou jogos antigos de outras temporadas como 2027.
+   if(!/^2027-\d{2}-\d{2}$/.test(iso)){portalTreinoCache={iso,key,cat,psr:false,pse:false,loaded:true,loadedAt:Date.now(),ok:true,game:portalJogoStatusPadrao()};portalCalendarioStatus('');return;}
    const [calendario,game]=await Promise.all([
     sb.from('dias_treino_excecao').select('categoria,psr_liberado,pse_liberado').eq('data',iso),
     portalCarregarJogoHoje(iso,cat,key,catOrigem)
    ]);
    const {data,error}=calendario;if(error)throw error;
    if(portalCalendarioPendente!==request||!atletaLogado||AE.key(aePortalId())!==key||portalHojeISO()!==iso||AE.categoria(aePortalId(),'calendario')!==cat||(AE.origem(aePortalId())||cat)!==catOrigem)return;
-   const ex=(data||[]).find(e=>e.categoria===cat);
+   const ex=(data||[]).find(e=>e.categoria===portalChaveBanco2027(cat));
    if(ex&&(typeof ex.psr_liberado!=='boolean'||typeof ex.pse_liberado!=='boolean'))throw new Error('SQL do calendário separado não instalado.');
    const pad=portalPadraoTreino(cat,new Date());
    portalTreinoCache={iso,key,cat,psr:ex?ex.psr_liberado:pad,pse:ex?ex.pse_liberado:pad,loaded:true,ok:true,loadedAt:Date.now(),game};portalCalendarioStatus('');
@@ -285,10 +285,10 @@ async function portalCarregarTreinoHoje(){
  })();portalCalendarioPendente=request;return request.promise;
 }
 function portalHorarioNormalDentro(tipo){
- const agora=new Date(),hora=agora.getHours()+agora.getMinutes()/60,novo=portalHorarioNovo(tipo);
- if(tipo==='psr')return novo?(hora>=6&&hora<16.5):(hora>=6&&hora<15);
- if(tipo==='pse')return novo?(hora>=16.5&&hora<23):(hora>=(15+1/60)&&hora<23);
- return false;
+ if(!['psr','pse'].includes(tipo)||!AE.estado.ready)return false;
+ const horarios=portalHorarios2027(AE.categoria(aePortalId(),tipo)),h=horarios&&horarios[tipo];if(!h)return false;
+ const agora=new Date(),minutos=agora.getHours()*60+agora.getMinutes(),inicio=portalMinutosDeHora(h[0]),fim=portalMinutosDeHora(h[1]);
+ return inicio!==null&&fim!==null&&minutos>=inicio&&minutos<fim;
 }
 function portalMinutosDeHora(v){const p=String(v||'').split(':');if(p.length<2)return null;const h=Number(p[0]),m=Number(p[1]);return Number.isInteger(h)&&Number.isInteger(m)&&h>=0&&h<=23&&m>=0&&m<=59?h*60+m:null;}
 function portalDentroJanelaJogo(inicio,fim){
@@ -393,17 +393,23 @@ async function atualizarBotoesQuestionariosPortal(){
 }
 function normalizarPortalDocumento(v){return String(v||'').trim().replace(/\s+/g,' ');}
 function registroTemArquivoPortal(reg){return !!(reg && (reg.public_url || reg.storage_path));}
-function atletaExtraNoRegistroPortal(reg,tipo='trabalho'){const r=AE.vinculo(aePortalId());return !!r&&r[tipo]===true&&reg?.categoria_id===AE.categoriaAno(r.ano_destino);}
+function atletaExtraNoRegistroPortal(reg,tipo='trabalho'){const r=AE.vinculo(aePortalId());return !!r&&r[tipo]===true&&portalDocumento2027(reg,AE.categoriaAno(r.ano_destino));}
 function registroPadraoAnoPortal(reg){
   if(!atletaLogado||!reg)return false;
   const ano=normalizarPortalDocumento(anoAtleta(atletaLogado.row));
   const anos=Array.isArray(reg.anos_padrao)?reg.anos_padrao.map(normalizarPortalDocumento):[];
   return anos.includes(ano);
 }
+function portalDocumento2027(reg,cat){
+ if(!reg||!portalChaveBanco2027(cat)||reg.categoria_id!==portalChaveBanco2027(cat)||!Array.isArray(reg.anos_padrao))return false;
+ const labels={sub12:'sub 12',sub13:'sub 13',sub15:'sub 15'},minimos={sub12:['2015','2016','2017'],sub13:['2014'],sub15:['2012','2013']};
+ const anos=reg.anos_padrao.map(String),label=String(reg.categoria_label||'').toLowerCase().replace(/\s+/g,' ').trim();
+ return label===labels[cat]&&anos.length>0&&anos.every(a=>portalCategoriaAno2027(a)===cat)&&minimos[cat].every(a=>anos.includes(a));
+}
 function escolherRegistroDocumentoPortal(registros,tipo='trabalho'){
  if(!AE.estado.ready)return null;
- const id=aePortalId(),cat=AE.categoria(id,tipo);
- return (registros||[]).filter(registroTemArquivoPortal).filter(r=>cat?r.categoria_id===cat:(r.anos_padrao||[]).map(String).includes(id.ano)).sort((a,b)=>new Date(b.atualizado_em||0)-new Date(a.atualizado_em||0))[0]||null;
+ const cat=AE.categoria(aePortalId(),tipo);if(!cat)return null;
+ return (registros||[]).filter(registroTemArquivoPortal).filter(r=>portalDocumento2027(r,cat)).sort((a,b)=>new Date(b.atualizado_em||0)-new Date(a.atualizado_em||0))[0]||null;
 }
 function documentoEstaVistoNoAcessoPortal(acessos, reg){
   const chave=chaveDocumentoPortal(reg);
@@ -1113,7 +1119,7 @@ async function salvarPosJogoPortal(){
 /* Atletas Extras — fonte única Supabase, compartilhada pelo sistema e portal SITE. */
 /* Atletas Extras — fonte única Supabase, compartilhada pelo sistema e portal SITE. */
 function criarRegistroAtletasExtras(cliente){
- const categorias={sub11:{label:'Sub 11',anos:['2015','2016','2017','2018']},sub12:{label:'Sub 12',anos:['2014']},sub13:{label:'Sub 13',anos:['2013']},sub16:{label:'Sub 16',anos:['2009','2010','2011','2012']}};
+ const categorias={sub15:{label:'Sub 15',anos:['2012','2013']},sub13:{label:'Sub 13',anos:['2014']},sub12:{label:'Sub 12',anos:['2015','2016','2017']}};
  const modulos={trabalho:'Trabalho Diário',planejamento:'Planejamento Semanal',psr:'PSR',pse:'PSE',avd:'Avaliação Diária',fisico:'Relatório Físico',monitoramento:'Monitoramento',calendario:'Calendário (liberação do Portal)',testes:'Testes Físicos'};
  const estado={rows:[],map:new Map(),ready:false,error:'',loadedAt:0,promise:null};
  const listeners=new Set();
@@ -1127,7 +1133,7 @@ function criarRegistroAtletasExtras(cliente){
  }
  function identidade(v){const a=v&&v.id&&typeof v.id==='object'?v.id:(v||{});return {nomeCompleto:a.nomeCompleto||a.nome_completo||'',nascimento:a.nascimento||a.data_nascimento||'',ano:String(a.ano||''),apelido:a.apelido||''};}
  function key(v){const a=identidade(v),n=nome(a.nomeCompleto),d=data(a.nascimento);return n&&d?n+'||'+d:'';}
- function categoriaAno(ano){return Object.keys(categorias).find(c=>categorias[c].anos.includes(String(ano)))||'';}
+ function categoriaAno(ano){return portalCategoriaAno2027(ano);}
  function origem(v){return categoriaAno(identidade(v).ano);}
  function vinculo(v){return estado.map.get(key(v))||null;}
  function ano(v,modulo){if(!estado.ready)return '';const r=vinculo(v);return r&&r[modulo]===true?String(r.ano_destino):identidade(v).ano;}
@@ -1191,7 +1197,7 @@ function portalMensagemIndisponivel(tipo){
  if(!portalTreinoCache.loaded||!portalTreinoCache.ok)return 'Não foi possível confirmar a liberação. Verifique a conexão e tente novamente.';
  const jogo=portalTreinoCache.game||portalJogoStatusPadrao();
  if(jogo.erro&&tipo==='pse')return 'Não foi possível consultar a configuração do jogo/convocação. O PSE fica bloqueado até a verificação ser concluída.';
- const horario=tipo==='psr'?(portalHorarioNovo(tipo)?'06:00 às 16:30':'06:00 às 15:00'):(portalHorarioNovo(tipo)?'16:30 às 23:00':'15:01 às 23:00');
+ const horario=portalHorarioTexto(tipo);
  if(jogo.jogo_liberado&&tipo==='psr'){
   if(!jogo.convocacao_importada||!jogo.convocado)return 'Em dia de jogo, o PSR para não convocados/convocação pendente segue o horário normal: '+horario+'.';
   return 'Para convocados, o PSR segue a janela Pré-Jogo: '+portalFormatarHoraJogo(jogo.pre_jogo_abre)+' às '+portalFormatarHoraJogo(jogo.pre_jogo_fecha)+'.';
